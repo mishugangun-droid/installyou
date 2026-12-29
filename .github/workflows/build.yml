@@ -28,13 +28,15 @@ jobs:
           android {
               namespace 'you.installer'
               compileSdk 34
-              defaultConfig { applicationId 'you.installer'; minSdk 31; targetSdk 34; versionCode 1; versionName '0.1.0' }
+              defaultConfig { applicationId 'you.installer'; minSdk 31; targetSdk 34; versionCode 2; versionName '0.2.0' }
           }
           ENDFILE
           mkdir -p app/src/main
           cat > app/src/main/AndroidManifest.xml <<'ENDFILE'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
             <application android:label="InstallYou" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.DayNight">
               <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
                 <intent-filter>
@@ -66,216 +68,335 @@ jobs:
           import android.content.Intent;
           import android.content.pm.PackageInfo;
           import android.content.pm.PackageInstaller;
-          import android.content.pm.PackageManager;
           import android.content.res.Configuration;
           import android.graphics.Color;
-          import android.graphics.drawable.Drawable;
           import android.graphics.drawable.GradientDrawable;
           import android.net.Uri;
           import android.os.Bundle;
           import android.provider.Settings;
+          import android.text.Editable;
+          import android.text.TextWatcher;
           import android.view.Gravity;
-          import android.widget.Button;
-          import android.widget.ImageView;
+          import android.view.View;
+          import android.widget.EditText;
+          import android.widget.HorizontalScrollView;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
           import android.widget.TextView;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.ByteArrayOutputStream;
           import java.io.File;
           import java.io.FileInputStream;
           import java.io.FileOutputStream;
           import java.io.InputStream;
           import java.io.OutputStream;
+          import java.net.URL;
+          import java.net.URLConnection;
+          import java.util.ArrayList;
+          import java.util.LinkedHashSet;
+          import java.util.List;
 
           public class MainActivity extends Activity {
+              private static final String BASE = "https://mishugangun-droid.github.io/googleyou/";
               private static final String STATUS = "you.installer.STATUS";
-              private LinearLayout card;
+              private final List<JSONObject> apps = new ArrayList<>();
+              private boolean dark, wide;
+              private int tab = 0;
+              private JSONObject selected;
+              private String note = "Загружаю каталог…";
               private TextView message;
-              private Button install;
               private File apk;
 
-              @Override protected void onCreate(Bundle state) {
-                  super.onCreate(state);
-                  boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-                  LinearLayout box = column();
-                  box.setPadding(dp(24), dp(24), dp(24), dp(24));
-                  text(box, "InstallYou", 40).setTextColor(accent());
-                  text(box, "Выбери APK-файл. Устанавливай только то, чему доверяешь.", 16);
-                  button(box, "Выбрать APK", this::pick);
-                  card = column();
-                  card.setPadding(dp(20), dp(20), dp(20), dp(20));
-                  GradientDrawable round = new GradientDrawable();
-                  round.setCornerRadius(dp(32));
-                  round.setColor(getColor(dark ? android.R.color.system_neutral2_800 : android.R.color.system_accent1_50));
-                  card.setBackground(round);
-                  card.setVisibility(LinearLayout.GONE);
-                  add(box, card);
-                  message = text(box, "", 16);
-                  install = button(box, "Установить", this::install);
-                  install.setVisibility(Button.GONE);
-                  ScrollView scroll = new ScrollView(this);
-                  scroll.setFitsSystemWindows(true);
-                  scroll.addView(box);
-                  setContentView(scroll);
-                  if (state == null && Intent.ACTION_VIEW.equals(getIntent().getAction())) load(getIntent().getData());
+              @Override protected void onCreate(Bundle saved) {
+                  super.onCreate(saved);
+                  dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+                  wide = getResources().getConfiguration().screenWidthDp >= 700;
+                  parse(getPreferences(MODE_PRIVATE).getString("catalog", "[]"));
+                  draw();
+                  refresh();
+                  if (saved == null && Intent.ACTION_VIEW.equals(getIntent().getAction())) local(getIntent().getData());
               }
 
-              private int accent() {
-                  boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-                  return getColor(dark ? android.R.color.system_accent1_200 : android.R.color.system_accent1_600);
+              @Override protected void onResume() {
+                  super.onResume();
+                  draw();
               }
+
+              @Override public void onBackPressed() {
+                  if (selected != null) {
+                      selected = null;
+                      draw();
+                  } else super.onBackPressed();
+              }
+
+              private void refresh() {
+                  new Thread(() -> {
+                      try {
+                          URLConnection c = new URL(BASE + "apps.json?t=" + System.currentTimeMillis()).openConnection();
+                          c.setConnectTimeout(10000);
+                          c.setReadTimeout(10000);
+                          ByteArrayOutputStream out = new ByteArrayOutputStream();
+                          try (InputStream in = c.getInputStream()) {
+                              copy(in, out);
+                          }
+                          String json = out.toString("UTF-8");
+                          new JSONArray(json);
+                          runOnUiThread(() -> {
+                              getPreferences(MODE_PRIVATE).edit().putString("catalog", json).apply();
+                              parse(json);
+                              note = "";
+                              draw();
+                          });
+                      } catch (Exception e) {
+                          runOnUiThread(() -> {
+                              note = "Не удалось загрузить каталог. Проверь интернет и файл apps.json.";
+                              draw();
+                          });
+                      }
+                  }).start();
+              }
+
+              private void parse(String json) {
+                  try {
+                      JSONArray list = new JSONArray(json);
+                      apps.clear();
+                      for (int i = 0; i < list.length(); i++) apps.add(list.getJSONObject(i));
+                  } catch (Exception e) {
+                      note = "Ошибка в apps.json";
+                  }
+              }
+
+              private int color(int light, int night) {
+                  return getColor(dark ? night : light);
+              }
+
+              private int bg() { return color(android.R.color.system_neutral1_10, android.R.color.system_neutral1_900); }
+              private int fg() { return color(android.R.color.system_neutral1_900, android.R.color.system_neutral1_50); }
+              private int accent() { return color(android.R.color.system_accent1_600, android.R.color.system_accent1_200); }
+              private int tone() { return color(android.R.color.system_accent1_100, android.R.color.system_accent1_700); }
 
               private int dp(int v) {
                   return Math.round(v * getResources().getDisplayMetrics().density);
               }
 
-              private LinearLayout column() {
-                  LinearLayout l = new LinearLayout(this);
-                  l.setOrientation(LinearLayout.VERTICAL);
-                  return l;
+              private GradientDrawable shape(int fill, int radius) {
+                  GradientDrawable d = new GradientDrawable();
+                  d.setColor(fill);
+                  d.setCornerRadius(dp(radius));
+                  return d;
               }
 
-              private void add(LinearLayout parent, android.view.View v) {
-                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-                  lp.topMargin = dp(16);
-                  parent.addView(v, lp);
+              private LinearLayout box(boolean vertical) {
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+                  return l;
               }
 
               private TextView text(LinearLayout parent, String value, int size) {
                   TextView t = new TextView(this);
                   t.setText(value);
                   t.setTextSize(size);
-                  t.setGravity(Gravity.CENTER);
-                  add(parent, t);
+                  t.setTextColor(fg());
+                  t.setPadding(0, dp(6), 0, dp(6));
+                  parent.addView(t, new LinearLayout.LayoutParams(-1, -2));
                   return t;
               }
 
-              private Button button(LinearLayout parent, String value, Runnable action) {
-                  Button b = new Button(this);
-                  b.setText(value);
-                  b.setAllCaps(false);
-                  b.setTextSize(18);
-                  boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-                  b.setTextColor(dark ? Color.BLACK : Color.WHITE);
-                  GradientDrawable d = new GradientDrawable();
-                  d.setCornerRadius(dp(99));
-                  d.setColor(accent());
-                  b.setBackground(d);
-                  b.setPadding(dp(20), dp(16), dp(20), dp(16));
-                  b.setOnClickListener(v -> action.run());
-                  add(parent, b);
-                  return b;
+              private TextView pill(LinearLayout parent, String value, Runnable action) {
+                  TextView t = text(parent, value, 16);
+                  t.setGravity(Gravity.CENTER);
+                  t.setBackground(shape(tone(), 40));
+                  t.setPadding(dp(20), dp(14), dp(20), dp(14));
+                  ((LinearLayout.LayoutParams) t.getLayoutParams()).topMargin = dp(12);
+                  t.setOnClickListener(v -> action.run());
+                  return t;
               }
 
-              private void pick() {
-                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                  i.addCategory(Intent.CATEGORY_OPENABLE);
-                  i.setType("application/vnd.android.package-archive");
-                  startActivityForResult(i, 1);
+              private TextView tile(JSONObject app, int size) {
+                  String name = app.optString("name", "?");
+                  TextView t = new TextView(this);
+                  t.setText(name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase());
+                  t.setTextSize(size / 2.5f);
+                  t.setGravity(Gravity.CENTER);
+                  t.setTextColor(Color.WHITE);
+                  float hue = Math.abs(name.hashCode() % 360);
+                  t.setBackground(shape(Color.HSVToColor(new float[]{hue, 0.6f, 0.65f}), size / 4));
+                  return t;
               }
 
-              @Override protected void onActivityResult(int request, int result, Intent data) {
-                  super.onActivityResult(request, result, data);
-                  if (request == 1 && result == RESULT_OK && data != null) load(data.getData());
+              private ScrollView scroll(LinearLayout content) {
+                  ScrollView s = new ScrollView(this);
+                  content.setPadding(dp(20), dp(20), dp(20), dp(40));
+                  s.addView(content);
+                  return s;
               }
 
-              private void load(Uri uri) {
-                  if (uri == null) return;
-                  message.setText("Читаю файл…");
-                  card.setVisibility(LinearLayout.GONE);
-                  install.setVisibility(Button.GONE);
-                  new Thread(() -> {
-                      File file = new File(getCacheDir(), "selected.apk");
-                      try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(file)) {
-                          copy(in, out);
-                      } catch (Exception e) {
-                          runOnUiThread(() -> message.setText("Не получилось прочитать файл"));
-                          return;
+              private void draw() {
+                  message = null;
+                  LinearLayout root = box(false);
+                  root.setBackgroundColor(bg());
+                  root.setFitsSystemWindows(true);
+
+                  LinearLayout rail = box(true);
+                  rail.setPadding(dp(8), dp(12), dp(8), 0);
+                  String[] names = {"Исследовать", "Поиск", "Мои"};
+                  int[] icons = {R.drawable.ic_explore, R.drawable.ic_search, R.drawable.ic_grid};
+                  for (int i = 0; i < 3; i++) {
+                      int index = i;
+                      TextView item = new TextView(this);
+                      item.setText(names[i]);
+                      item.setTextSize(12);
+                      item.setGravity(Gravity.CENTER);
+                      item.setTextColor(tab == i ? accent() : fg());
+                      android.graphics.drawable.Drawable icon = getDrawable(icons[i]).mutate();
+                      icon.setTint(tab == i ? accent() : fg());
+                      item.setCompoundDrawablesWithIntrinsicBounds(null, icon, null, null);
+                      item.setPadding(0, dp(10), 0, dp(10));
+                      if (tab == i) item.setBackground(shape(tone() & 0x55FFFFFF, 24));
+                      item.setOnClickListener(v -> {
+                          tab = index;
+                          selected = null;
+                          draw();
+                      });
+                      rail.addView(item, new LinearLayout.LayoutParams(-1, -2));
+                  }
+                  root.addView(rail, new LinearLayout.LayoutParams(dp(92), -1));
+
+                  if (wide || selected == null) {
+                      LinearLayout list = box(true);
+                      if (tab == 0) explore(list);
+                      else if (tab == 1) search(list);
+                      else mine(list);
+                      root.addView(scroll(list), new LinearLayout.LayoutParams(0, -1, 1f));
+                  }
+                  if (wide || selected != null) {
+                      LinearLayout side = box(true);
+                      details(side);
+                      root.addView(scroll(side), new LinearLayout.LayoutParams(0, -1, wide ? 1.3f : 1f));
+                  }
+                  setContentView(root);
+              }
+
+              private void ribbon(LinearLayout parent, String title, List<JSONObject> items) {
+                  text(parent, title, 22);
+                  HorizontalScrollView h = new HorizontalScrollView(this);
+                  LinearLayout row = box(false);
+                  for (JSONObject app : items) {
+                      LinearLayout cell = box(true);
+                      cell.addView(tile(app, 80), new LinearLayout.LayoutParams(dp(80), dp(80)));
+                      text(cell, app.optString("name"), 13).setMaxLines(2);
+                      cell.setOnClickListener(v -> open(app));
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(80), -2);
+                      lp.rightMargin = dp(16);
+                      row.addView(cell, lp);
+                  }
+                  h.addView(row);
+                  parent.addView(h);
+              }
+
+              private void line(LinearLayout parent, JSONObject app) {
+                  LinearLayout row = box(false);
+                  row.setGravity(Gravity.CENTER_VERTICAL);
+                  row.setPadding(0, dp(8), 0, dp(8));
+                  row.addView(tile(app, 52), new LinearLayout.LayoutParams(dp(52), dp(52)));
+                  LinearLayout words = box(true);
+                  words.setPadding(dp(14), 0, 0, 0);
+                  text(words, app.optString("name") + "\n" + app.optString("category"), 15);
+                  row.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
+                  row.setOnClickListener(v -> open(app));
+                  parent.addView(row);
+              }
+
+              private void explore(LinearLayout list) {
+                  text(list, "InstallYou", 28);
+                  if (!note.isEmpty()) text(list, note, 14);
+                  pill(list, "Обновить каталог", this::refresh);
+                  List<JSONObject> fresh = new ArrayList<>(apps);
+                  java.util.Collections.reverse(fresh);
+                  ribbon(list, "Новые приложения", fresh);
+                  List<JSONObject> updated = new ArrayList<>(apps);
+                  updated.sort((x, y) -> y.optString("updated").compareTo(x.optString("updated")));
+                  ribbon(list, "Недавно обновлено", updated);
+                  text(list, "Категории", 22);
+                  LinkedHashSet<String> categories = new LinkedHashSet<>();
+                  for (JSONObject app : apps) categories.add(app.optString("category", "Другое"));
+                  for (String category : categories) {
+                      LinearLayout inside = box(true);
+                      for (JSONObject app : apps) if (app.optString("category", "Другое").equals(category)) line(inside, app);
+                      inside.setVisibility(View.GONE);
+                      pill(list, category + "  ▾", () -> inside.setVisibility(inside.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
+                      list.addView(inside);
+                  }
+              }
+
+              private void search(LinearLayout list) {
+                  EditText field = new EditText(this);
+                  field.setHint("Поиск приложений");
+                  field.setTextColor(fg());
+                  field.setHintTextColor(accent());
+                  field.setSingleLine(true);
+                  list.addView(field);
+                  LinearLayout found = box(true);
+                  list.addView(found);
+                  for (JSONObject app : apps) line(found, app);
+                  field.addTextChangedListener(new TextWatcher() {
+                      @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                      @Override public void afterTextChanged(Editable s) {}
+                      @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
+                          String q = s.toString().toLowerCase();
+                          found.removeAllViews();
+                          for (JSONObject app : apps)
+                              if ((app.optString("name") + " " + app.optString("description")).toLowerCase().contains(q)) line(found, app);
                       }
-                      runOnUiThread(() -> show(file));
-                  }).start();
+                  });
               }
 
-              private static void copy(InputStream in, OutputStream out) throws java.io.IOException {
-                  byte[] buffer = new byte[65536];
-                  int n;
-                  while ((n = in.read(buffer)) > 0) out.write(buffer, 0, n);
-              }
-
-              private void show(File file) {
-                  PackageManager pm = getPackageManager();
-                  PackageInfo info = pm.getPackageArchiveInfo(file.getPath(), PackageManager.GET_PERMISSIONS);
-                  if (info == null) {
-                      message.setText("Это не APK или файл повреждён");
-                      return;
+              private void mine(LinearLayout list) {
+                  text(list, "Мои приложения", 28);
+                  int count = 0;
+                  for (JSONObject app : apps) if (installed(app) != null) {
+                      line(list, app);
+                      count++;
                   }
-                  apk = file;
-                  info.applicationInfo.sourceDir = file.getPath();
-                  info.applicationInfo.publicSourceDir = file.getPath();
-                  Drawable icon = info.applicationInfo.loadIcon(pm);
-                  card.removeAllViews();
-                  ImageView image = new ImageView(this);
-                  image.setImageDrawable(icon);
-                  card.addView(image, new LinearLayout.LayoutParams(-1, dp(96)));
-                  text(card, info.applicationInfo.loadLabel(pm).toString(), 24);
-                  text(card, "Версия " + info.versionName + "\n" + info.packageName + "\n" + (file.length() / 1048576) + " МБ", 15);
-                  StringBuilder list = new StringBuilder("Разрешения:");
-                  if (info.requestedPermissions == null) list.append(" нет");
-                  else for (String p : info.requestedPermissions) list.append("\n").append(p.substring(p.lastIndexOf('.') + 1));
-                  text(card, list.toString(), 13);
-                  card.setVisibility(LinearLayout.VISIBLE);
-                  install.setVisibility(Button.VISIBLE);
-                  message.setText("");
+                  if (count == 0) text(list, "Из каталога пока ничего не установлено.", 15);
+                  pill(list, "Открыть APK-файл", () -> {
+                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      i.addCategory(Intent.CATEGORY_OPENABLE);
+                      i.setType("application/vnd.android.package-archive");
+                      startActivityForResult(i, 1);
+                  });
               }
 
-              private void install() {
-                  if (!getPackageManager().canRequestPackageInstalls()) {
-                      message.setText("Разреши установку для InstallYou, вернись и нажми ещё раз");
-                      startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
-                      return;
+              private PackageInfo installed(JSONObject app) {
+                  try {
+                      return getPackageManager().getPackageInfo(app.optString("package"), 0);
+                  } catch (Exception e) {
+                      return null;
                   }
-                  message.setText("Устанавливаю…");
-                  new Thread(() -> {
-                      try {
-                          PackageInstaller installer = getPackageManager().getPackageInstaller();
-                          int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
-                          try (PackageInstaller.Session session = installer.openSession(id)) {
-                              try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("base.apk", 0, apk.length())) {
-                                  copy(in, out);
-                                  session.fsync(out);
-                              }
-                              Intent back = new Intent(this, MainActivity.class).setAction(STATUS);
-                              PendingIntent pending = PendingIntent.getActivity(this, id, back,
-                                      PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
-                              session.commit(pending.getIntentSender());
-                          }
-                      } catch (Exception e) {
-                          runOnUiThread(() -> message.setText("Ошибка: " + e.getMessage()));
-                      }
-                  }).start();
               }
 
-              @Override protected void onNewIntent(Intent intent) {
-                  super.onNewIntent(intent);
-                  if (Intent.ACTION_VIEW.equals(intent.getAction())) {
-                      load(intent.getData());
-                      return;
-                  }
-                  if (!STATUS.equals(intent.getAction())) return;
-                  int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
-                  if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                      Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-                      if (confirm != null) startActivity(confirm);
-                  } else if (status == PackageInstaller.STATUS_SUCCESS) {
-                      message.setText("Приложение установлено");
+              private void open(JSONObject app) {
+                  selected = app;
+                  draw();
+              }
+
+              private void details(LinearLayout side) {
+                  if (selected == null) {
+                      text(side, "InstallYou", 32).setGravity(Gravity.CENTER);
+                      text(side, "Версия 0.2.0", 15).setGravity(Gravity.CENTER);
+                      text(side, "Каталог приложений проекта GoogleYou. Выбери приложение слева, чтобы прочитать о нём и установить.", 16);
+                      pill(side, "Сайт", () -> browse(BASE));
+                      pill(side, "Telegram", () -> browse("https://t.me/GooYougle"));
                   } else {
-                      message.setText("Не установлено: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
-                  }
-              }
-          }
-          ENDFILE
-      - name: Build APK
-        run: gradle :app:assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: InstallYou-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+                      JSONObject app = selected;
+                      side.addView(tile(app, 96), new LinearLayout.LayoutParams(dp(96), dp(96)));
+                      text(side, app.optString("name"), 28);
+                      text(side, app.optString("category") + " · версия " + app.optString("version"), 14);
+                      text(side, app.optString("description"), 16);
+                      PackageInfo have = installed(app);
+                      if (have == null) pill(side, "Установить", () -> download(app));
+                      else {
+                          if (app.optLong("versionCode") > have.getLongVersionCode()) pill(side, "Обновить", () -> download(app));
+                          Intent launch = getPackageManager().getLaunchIntentForPackage(app.optString("package"));
+        
