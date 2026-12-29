@@ -14,8 +14,8 @@
   "package": "you.installer",
   "category": "Инструменты",
   "description": "Каталог приложений GoogleYou.",
-  "version": "0.2.0",
-  "versionCode": 2,
+  "version": "0.3.0",
+  "versionCode": 3,
   "updated": "2026-12-29",
   "apk": "InstallYou.apk"
  }
