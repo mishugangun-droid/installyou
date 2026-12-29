@@ -1,0 +1,281 @@
+name: Build InstallYou
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          set -e
+          cat > settings.gradle <<'ENDFILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "InstallYou"
+          include ':app'
+          ENDFILE
+          mkdir -p app
+          cat > app/build.gradle <<'ENDFILE'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'you.installer'
+              compileSdk 34
+              defaultConfig { applicationId 'you.installer'; minSdk 31; targetSdk 34; versionCode 1; versionName '0.1.0' }
+          }
+          ENDFILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'ENDFILE'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+            <application android:label="InstallYou" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.DayNight">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+                <intent-filter>
+                  <action android:name="android.intent.action.VIEW"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                  <data android:scheme="content" android:mimeType="application/vnd.android.package-archive"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          ENDFILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/icon.xml <<'ENDFILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+            <path android:fillColor="#4B2E9E" android:pathData="M24,2a22,22 0,1 0,0.1 0z"/>
+            <path android:strokeColor="#E9E1FA" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" android:pathData="M24,12v18M16,23l8,8l8,-8M15,37h18"/>
+          </vector>
+          ENDFILE
+          mkdir -p app/src/main/java/you/installer
+          cat > app/src/main/java/you/installer/MainActivity.java <<'ENDFILE'
+          package you.installer;
+
+          import android.app.Activity;
+          import android.app.PendingIntent;
+          import android.content.Intent;
+          import android.content.pm.PackageInfo;
+          import android.content.pm.PackageInstaller;
+          import android.content.pm.PackageManager;
+          import android.content.res.Configuration;
+          import android.graphics.Color;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.widget.Button;
+          import android.widget.ImageView;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+
+          public class MainActivity extends Activity {
+              private static final String STATUS = "you.installer.STATUS";
+              private LinearLayout card;
+              private TextView message;
+              private Button install;
+              private File apk;
+
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+                  LinearLayout box = column();
+                  box.setPadding(dp(24), dp(24), dp(24), dp(24));
+                  text(box, "InstallYou", 40).setTextColor(accent());
+                  text(box, "Выбери APK-файл. Устанавливай только то, чему доверяешь.", 16);
+                  button(box, "Выбрать APK", this::pick);
+                  card = column();
+                  card.setPadding(dp(20), dp(20), dp(20), dp(20));
+                  GradientDrawable round = new GradientDrawable();
+                  round.setCornerRadius(dp(32));
+                  round.setColor(getColor(dark ? android.R.color.system_neutral2_800 : android.R.color.system_accent1_50));
+                  card.setBackground(round);
+                  card.setVisibility(LinearLayout.GONE);
+                  add(box, card);
+                  message = text(box, "", 16);
+                  install = button(box, "Установить", this::install);
+                  install.setVisibility(Button.GONE);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setFitsSystemWindows(true);
+                  scroll.addView(box);
+                  setContentView(scroll);
+                  if (state == null && Intent.ACTION_VIEW.equals(getIntent().getAction())) load(getIntent().getData());
+              }
+
+              private int accent() {
+                  boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+                  return getColor(dark ? android.R.color.system_accent1_200 : android.R.color.system_accent1_600);
+              }
+
+              private int dp(int v) {
+                  return Math.round(v * getResources().getDisplayMetrics().density);
+              }
+
+              private LinearLayout column() {
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  return l;
+              }
+
+              private void add(LinearLayout parent, android.view.View v) {
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                  lp.topMargin = dp(16);
+                  parent.addView(v, lp);
+              }
+
+              private TextView text(LinearLayout parent, String value, int size) {
+                  TextView t = new TextView(this);
+                  t.setText(value);
+                  t.setTextSize(size);
+                  t.setGravity(Gravity.CENTER);
+                  add(parent, t);
+                  return t;
+              }
+
+              private Button button(LinearLayout parent, String value, Runnable action) {
+                  Button b = new Button(this);
+                  b.setText(value);
+                  b.setAllCaps(false);
+                  b.setTextSize(18);
+                  boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+                  b.setTextColor(dark ? Color.BLACK : Color.WHITE);
+                  GradientDrawable d = new GradientDrawable();
+                  d.setCornerRadius(dp(99));
+                  d.setColor(accent());
+                  b.setBackground(d);
+                  b.setPadding(dp(20), dp(16), dp(20), dp(16));
+                  b.setOnClickListener(v -> action.run());
+                  add(parent, b);
+                  return b;
+              }
+
+              private void pick() {
+                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType("application/vnd.android.package-archive");
+                  startActivityForResult(i, 1);
+              }
+
+              @Override protected void onActivityResult(int request, int result, Intent data) {
+                  super.onActivityResult(request, result, data);
+                  if (request == 1 && result == RESULT_OK && data != null) load(data.getData());
+              }
+
+              private void load(Uri uri) {
+                  if (uri == null) return;
+                  message.setText("Читаю файл…");
+                  card.setVisibility(LinearLayout.GONE);
+                  install.setVisibility(Button.GONE);
+                  new Thread(() -> {
+                      File file = new File(getCacheDir(), "selected.apk");
+                      try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(file)) {
+                          copy(in, out);
+                      } catch (Exception e) {
+                          runOnUiThread(() -> message.setText("Не получилось прочитать файл"));
+                          return;
+                      }
+                      runOnUiThread(() -> show(file));
+                  }).start();
+              }
+
+              private static void copy(InputStream in, OutputStream out) throws java.io.IOException {
+                  byte[] buffer = new byte[65536];
+                  int n;
+                  while ((n = in.read(buffer)) > 0) out.write(buffer, 0, n);
+              }
+
+              private void show(File file) {
+                  PackageManager pm = getPackageManager();
+                  PackageInfo info = pm.getPackageArchiveInfo(file.getPath(), PackageManager.GET_PERMISSIONS);
+                  if (info == null) {
+                      message.setText("Это не APK или файл повреждён");
+                      return;
+                  }
+                  apk = file;
+                  info.applicationInfo.sourceDir = file.getPath();
+                  info.applicationInfo.publicSourceDir = file.getPath();
+                  Drawable icon = info.applicationInfo.loadIcon(pm);
+                  card.removeAllViews();
+                  ImageView image = new ImageView(this);
+                  image.setImageDrawable(icon);
+                  card.addView(image, new LinearLayout.LayoutParams(-1, dp(96)));
+                  text(card, info.applicationInfo.loadLabel(pm).toString(), 24);
+                  text(card, "Версия " + info.versionName + "\n" + info.packageName + "\n" + (file.length() / 1048576) + " МБ", 15);
+                  StringBuilder list = new StringBuilder("Разрешения:");
+                  if (info.requestedPermissions == null) list.append(" нет");
+                  else for (String p : info.requestedPermissions) list.append("\n").append(p.substring(p.lastIndexOf('.') + 1));
+                  text(card, list.toString(), 13);
+                  card.setVisibility(LinearLayout.VISIBLE);
+                  install.setVisibility(Button.VISIBLE);
+                  message.setText("");
+              }
+
+              private void install() {
+                  if (!getPackageManager().canRequestPackageInstalls()) {
+                      message.setText("Разреши установку для InstallYou, вернись и нажми ещё раз");
+                      startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+                      return;
+                  }
+                  message.setText("Устанавливаю…");
+                  new Thread(() -> {
+                      try {
+                          PackageInstaller installer = getPackageManager().getPackageInstaller();
+                          int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+                          try (PackageInstaller.Session session = installer.openSession(id)) {
+                              try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("base.apk", 0, apk.length())) {
+                                  copy(in, out);
+                                  session.fsync(out);
+                              }
+                              Intent back = new Intent(this, MainActivity.class).setAction(STATUS);
+                              PendingIntent pending = PendingIntent.getActivity(this, id, back,
+                                      PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+                              session.commit(pending.getIntentSender());
+                          }
+                      } catch (Exception e) {
+                          runOnUiThread(() -> message.setText("Ошибка: " + e.getMessage()));
+                      }
+                  }).start();
+              }
+
+              @Override protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+                      load(intent.getData());
+                      return;
+                  }
+                  if (!STATUS.equals(intent.getAction())) return;
+                  int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+                  if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                      Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                      if (confirm != null) startActivity(confirm);
+                  } else if (status == PackageInstaller.STATUS_SUCCESS) {
+                      message.setText("Приложение установлено");
+                  } else {
+                      message.setText("Не установлено: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+                  }
+              }
+          }
+          ENDFILE
+      - name: Build APK
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InstallYou-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
