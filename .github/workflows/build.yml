@@ -28,7 +28,7 @@ jobs:
           android {
               namespace 'you.installer'
               compileSdk 34
-              defaultConfig { applicationId 'you.installer'; minSdk 31; targetSdk 34; versionCode 2; versionName '0.2.0' }
+              defaultConfig { applicationId 'you.installer'; minSdk 31; targetSdk 34; versionCode 3; versionName '0.3.0' }
           }
           ENDFILE
           mkdir -p app/src/main
@@ -107,10 +107,12 @@ jobs:
               private String note = "Загружаю каталог…";
               private TextView message;
               private File apk;
+              private boolean adding;
+              private final java.util.HashMap<String, String> form = new java.util.HashMap<>();
 
               @Override protected void onCreate(Bundle saved) {
                   super.onCreate(saved);
-                  dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+                  theme();
                   wide = getResources().getConfiguration().screenWidthDp >= 700;
                   parse(getPreferences(MODE_PRIVATE).getString("catalog", "[]"));
                   draw();
@@ -162,6 +164,8 @@ jobs:
                       JSONArray list = new JSONArray(json);
                       apps.clear();
                       for (int i = 0; i < list.length(); i++) apps.add(list.getJSONObject(i));
+                      JSONArray own = own();
+                      for (int i = 0; i < own.length(); i++) apps.add(own.getJSONObject(i));
                   } catch (Exception e) {
                       note = "Ошибка в apps.json";
                   }
@@ -240,9 +244,9 @@ jobs:
 
                   LinearLayout rail = box(true);
                   rail.setPadding(dp(8), dp(12), dp(8), 0);
-                  String[] names = {"Исследовать", "Поиск", "Мои"};
-                  int[] icons = {R.drawable.ic_explore, R.drawable.ic_search, R.drawable.ic_grid};
-                  for (int i = 0; i < 3; i++) {
+                  String[] names = {"Исследовать", "Поиск", "Мои", "Профиль"};
+                  int[] icons = {R.drawable.ic_explore, R.drawable.ic_search, R.drawable.ic_grid, R.drawable.ic_user};
+                  for (int i = 0; i < 4; i++) {
                       int index = i;
                       TextView item = new TextView(this);
                       item.setText(names[i]);
@@ -267,7 +271,8 @@ jobs:
                       LinearLayout list = box(true);
                       if (tab == 0) explore(list);
                       else if (tab == 1) search(list);
-                      else mine(list);
+                      else if (tab == 2) mine(list);
+                      else profile(list);
                       root.addView(scroll(list), new LinearLayout.LayoutParams(0, -1, 1f));
                   }
                   if (wide || selected != null) {
@@ -276,6 +281,11 @@ jobs:
                       root.addView(scroll(side), new LinearLayout.LayoutParams(0, -1, wide ? 1.3f : 1f));
                   }
                   setContentView(root);
+                  getWindow().setStatusBarColor(bg());
+                  getWindow().setNavigationBarColor(bg());
+                  int bars = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                          | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                  getWindow().getInsetsController().setSystemBarsAppearance(dark ? 0 : bars, bars);
               }
 
               private void ribbon(LinearLayout parent, String title, List<JSONObject> items) {
@@ -368,35 +378,28 @@ jobs:
                   });
               }
 
-              private PackageInfo installed(JSONObject app) {
+              private void theme() {
+                  int mode = getPreferences(MODE_PRIVATE).getInt("theme", 0);
+                  dark = mode == 2 || (mode == 0 && (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
+              }
+
+              private JSONArray own() {
                   try {
-                      return getPackageManager().getPackageInfo(app.optString("package"), 0);
+                      return new JSONArray(getPreferences(MODE_PRIVATE).getString("own", "[]"));
                   } catch (Exception e) {
-                      return null;
+                      return new JSONArray();
                   }
               }
 
-              private void open(JSONObject app) {
-                  selected = app;
+              private void reload() {
+                  parse(getPreferences(MODE_PRIVATE).getString("catalog", "[]"));
                   draw();
               }
 
-              private void details(LinearLayout side) {
-                  if (selected == null) {
-                      text(side, "InstallYou", 32).setGravity(Gravity.CENTER);
-                      text(side, "Версия 0.2.0", 15).setGravity(Gravity.CENTER);
-                      text(side, "Каталог приложений проекта GoogleYou. Выбери приложение слева, чтобы прочитать о нём и установить.", 16);
-                      pill(side, "Сайт", () -> browse(BASE));
-                      pill(side, "Telegram", () -> browse("https://t.me/GooYougle"));
-                  } else {
-                      JSONObject app = selected;
-                      side.addView(tile(app, 96), new LinearLayout.LayoutParams(dp(96), dp(96)));
-                      text(side, app.optString("name"), 28);
-                      text(side, app.optString("category") + " · версия " + app.optString("version"), 14);
-                      text(side, app.optString("description"), 16);
-                      PackageInfo have = installed(app);
-                      if (have == null) pill(side, "Установить", () -> download(app));
-                      else {
-                          if (app.optLong("versionCode") > have.getLongVersionCode()) pill(side, "Обновить", () -> download(app));
-                          Intent launch = getPackageManager().getLaunchIntentForPackage(app.optString("package"));
-        
+              private void profile(LinearLayout list) {
+                  text(list, "Профиль", 28);
+                  text(list, "Настройки", 20);
+                  String[] modes = {"как в системе", "светлая", "тёмная"};
+                  int mode = getPreferences(MODE_PRIVATE).getInt("theme", 0);
+                  pill(list, "Тема: " + modes[mode], () -> {
+                      getPreferences(MODE
