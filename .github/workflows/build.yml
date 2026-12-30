@@ -1,405 +1,127 @@
 name: Build InstallYou
-on:
-  push:
-  workflow_dispatch:
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+        with: {distribution: temurin, java-version: '17'}
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-      - name: Create project
+        with: {gradle-version: '8.7'}
+      - name: Unpack project
         run: |
-          set -e
-          cat > settings.gradle <<'ENDFILE'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          rootProject.name = "InstallYou"
-          include ':app'
-          ENDFILE
-          mkdir -p app
-          cat > app/build.gradle <<'ENDFILE'
-          plugins { id 'com.android.application' version '8.5.2' }
-          android {
-              namespace 'you.installer'
-              compileSdk 34
-              defaultConfig { applicationId 'you.installer'; minSdk 31; targetSdk 34; versionCode 3; versionName '0.3.0' }
-          }
-          ENDFILE
-          mkdir -p app/src/main
-          cat > app/src/main/AndroidManifest.xml <<'ENDFILE'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
-            <uses-permission android:name="android.permission.INTERNET"/>
-            <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
-            <application android:label="InstallYou" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.DayNight">
-              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
-                <intent-filter>
-                  <action android:name="android.intent.action.MAIN"/>
-                  <category android:name="android.intent.category.LAUNCHER"/>
-                </intent-filter>
-                <intent-filter>
-                  <action android:name="android.intent.action.VIEW"/>
-                  <category android:name="android.intent.category.DEFAULT"/>
-                  <data android:scheme="content" android:mimeType="application/vnd.android.package-archive"/>
-                </intent-filter>
-              </activity>
-            </application>
-          </manifest>
-          ENDFILE
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/icon.xml <<'ENDFILE'
-          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-            <path android:fillColor="#4B2E9E" android:pathData="M24,2a22,22 0,1 0,0.1 0z"/>
-            <path android:strokeColor="#E9E1FA" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" android:pathData="M24,12v18M16,23l8,8l8,-8M15,37h18"/>
-          </vector>
-          ENDFILE
-          mkdir -p app/src/main/java/you/installer
-          cat > app/src/main/java/you/installer/MainActivity.java <<'ENDFILE'
-          package you.installer;
-
-          import android.app.Activity;
-          import android.app.PendingIntent;
-          import android.content.Intent;
-          import android.content.pm.PackageInfo;
-          import android.content.pm.PackageInstaller;
-          import android.content.res.Configuration;
-          import android.graphics.Color;
-          import android.graphics.drawable.GradientDrawable;
-          import android.net.Uri;
-          import android.os.Bundle;
-          import android.provider.Settings;
-          import android.text.Editable;
-          import android.text.TextWatcher;
-          import android.view.Gravity;
-          import android.view.View;
-          import android.widget.EditText;
-          import android.widget.HorizontalScrollView;
-          import android.widget.LinearLayout;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
-          import org.json.JSONArray;
-          import org.json.JSONObject;
-          import java.io.ByteArrayOutputStream;
-          import java.io.File;
-          import java.io.FileInputStream;
-          import java.io.FileOutputStream;
-          import java.io.InputStream;
-          import java.io.OutputStream;
-          import java.net.URL;
-          import java.net.URLConnection;
-          import java.util.ArrayList;
-          import java.util.LinkedHashSet;
-          import java.util.List;
-
-          public class MainActivity extends Activity {
-              private static final String BASE = "https://mishugangun-droid.github.io/googleyou/";
-              private static final String STATUS = "you.installer.STATUS";
-              private final List<JSONObject> apps = new ArrayList<>();
-              private boolean dark, wide;
-              private int tab = 0;
-              private JSONObject selected;
-              private String note = "Загружаю каталог…";
-              private TextView message;
-              private File apk;
-              private boolean adding;
-              private final java.util.HashMap<String, String> form = new java.util.HashMap<>();
-
-              @Override protected void onCreate(Bundle saved) {
-                  super.onCreate(saved);
-                  theme();
-                  wide = getResources().getConfiguration().screenWidthDp >= 700;
-                  parse(getPreferences(MODE_PRIVATE).getString("catalog", "[]"));
-                  draw();
-                  refresh();
-                  if (saved == null && Intent.ACTION_VIEW.equals(getIntent().getAction())) local(getIntent().getData());
-              }
-
-              @Override protected void onResume() {
-                  super.onResume();
-                  draw();
-              }
-
-              @Override public void onBackPressed() {
-                  if (selected != null) {
-                      selected = null;
-                      draw();
-                  } else super.onBackPressed();
-              }
-
-              private void refresh() {
-                  new Thread(() -> {
-                      try {
-                          URLConnection c = new URL(BASE + "apps.json?t=" + System.currentTimeMillis()).openConnection();
-                          c.setConnectTimeout(10000);
-                          c.setReadTimeout(10000);
-                          ByteArrayOutputStream out = new ByteArrayOutputStream();
-                          try (InputStream in = c.getInputStream()) {
-                              copy(in, out);
-                          }
-                          String json = out.toString("UTF-8");
-                          new JSONArray(json);
-                          runOnUiThread(() -> {
-                              getPreferences(MODE_PRIVATE).edit().putString("catalog", json).apply();
-                              parse(json);
-                              note = "";
-                              draw();
-                          });
-                      } catch (Exception e) {
-                          runOnUiThread(() -> {
-                              note = "Не удалось загрузить каталог. Проверь интернет и файл apps.json.";
-                              draw();
-                          });
-                      }
-                  }).start();
-              }
-
-              private void parse(String json) {
-                  try {
-                      JSONArray list = new JSONArray(json);
-                      apps.clear();
-                      for (int i = 0; i < list.length(); i++) apps.add(list.getJSONObject(i));
-                      JSONArray own = own();
-                      for (int i = 0; i < own.length(); i++) apps.add(own.getJSONObject(i));
-                  } catch (Exception e) {
-                      note = "Ошибка в apps.json";
-                  }
-              }
-
-              private int color(int light, int night) {
-                  return getColor(dark ? night : light);
-              }
-
-              private int bg() { return color(android.R.color.system_neutral1_10, android.R.color.system_neutral1_900); }
-              private int fg() { return color(android.R.color.system_neutral1_900, android.R.color.system_neutral1_50); }
-              private int accent() { return color(android.R.color.system_accent1_600, android.R.color.system_accent1_200); }
-              private int tone() { return color(android.R.color.system_accent1_100, android.R.color.system_accent1_700); }
-
-              private int dp(int v) {
-                  return Math.round(v * getResources().getDisplayMetrics().density);
-              }
-
-              private GradientDrawable shape(int fill, int radius) {
-                  GradientDrawable d = new GradientDrawable();
-                  d.setColor(fill);
-                  d.setCornerRadius(dp(radius));
-                  return d;
-              }
-
-              private LinearLayout box(boolean vertical) {
-                  LinearLayout l = new LinearLayout(this);
-                  l.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-                  return l;
-              }
-
-              private TextView text(LinearLayout parent, String value, int size) {
-                  TextView t = new TextView(this);
-                  t.setText(value);
-                  t.setTextSize(size);
-                  t.setTextColor(fg());
-                  t.setPadding(0, dp(6), 0, dp(6));
-                  parent.addView(t, new LinearLayout.LayoutParams(-1, -2));
-                  return t;
-              }
-
-              private TextView pill(LinearLayout parent, String value, Runnable action) {
-                  TextView t = text(parent, value, 16);
-                  t.setGravity(Gravity.CENTER);
-                  t.setBackground(shape(tone(), 40));
-                  t.setPadding(dp(20), dp(14), dp(20), dp(14));
-                  ((LinearLayout.LayoutParams) t.getLayoutParams()).topMargin = dp(12);
-                  t.setOnClickListener(v -> action.run());
-                  return t;
-              }
-
-              private TextView tile(JSONObject app, int size) {
-                  String name = app.optString("name", "?");
-                  TextView t = new TextView(this);
-                  t.setText(name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase());
-                  t.setTextSize(size / 2.5f);
-                  t.setGravity(Gravity.CENTER);
-                  t.setTextColor(Color.WHITE);
-                  float hue = Math.abs(name.hashCode() % 360);
-                  t.setBackground(shape(Color.HSVToColor(new float[]{hue, 0.6f, 0.65f}), size / 4));
-                  return t;
-              }
-
-              private ScrollView scroll(LinearLayout content) {
-                  ScrollView s = new ScrollView(this);
-                  content.setPadding(dp(20), dp(20), dp(20), dp(40));
-                  s.addView(content);
-                  return s;
-              }
-
-              private void draw() {
-                  message = null;
-                  LinearLayout root = box(false);
-                  root.setBackgroundColor(bg());
-                  root.setFitsSystemWindows(true);
-
-                  LinearLayout rail = box(true);
-                  rail.setPadding(dp(8), dp(12), dp(8), 0);
-                  String[] names = {"Исследовать", "Поиск", "Мои", "Профиль"};
-                  int[] icons = {R.drawable.ic_explore, R.drawable.ic_search, R.drawable.ic_grid, R.drawable.ic_user};
-                  for (int i = 0; i < 4; i++) {
-                      int index = i;
-                      TextView item = new TextView(this);
-                      item.setText(names[i]);
-                      item.setTextSize(12);
-                      item.setGravity(Gravity.CENTER);
-                      item.setTextColor(tab == i ? accent() : fg());
-                      android.graphics.drawable.Drawable icon = getDrawable(icons[i]).mutate();
-                      icon.setTint(tab == i ? accent() : fg());
-                      item.setCompoundDrawablesWithIntrinsicBounds(null, icon, null, null);
-                      item.setPadding(0, dp(10), 0, dp(10));
-                      if (tab == i) item.setBackground(shape(tone() & 0x55FFFFFF, 24));
-                      item.setOnClickListener(v -> {
-                          tab = index;
-                          selected = null;
-                          draw();
-                      });
-                      rail.addView(item, new LinearLayout.LayoutParams(-1, -2));
-                  }
-                  root.addView(rail, new LinearLayout.LayoutParams(dp(92), -1));
-
-                  if (wide || selected == null) {
-                      LinearLayout list = box(true);
-                      if (tab == 0) explore(list);
-                      else if (tab == 1) search(list);
-                      else if (tab == 2) mine(list);
-                      else profile(list);
-                      root.addView(scroll(list), new LinearLayout.LayoutParams(0, -1, 1f));
-                  }
-                  if (wide || selected != null) {
-                      LinearLayout side = box(true);
-                      details(side);
-                      root.addView(scroll(side), new LinearLayout.LayoutParams(0, -1, wide ? 1.3f : 1f));
-                  }
-                  setContentView(root);
-                  getWindow().setStatusBarColor(bg());
-                  getWindow().setNavigationBarColor(bg());
-                  int bars = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                          | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                  getWindow().getInsetsController().setSystemBarsAppearance(dark ? 0 : bars, bars);
-              }
-
-              private void ribbon(LinearLayout parent, String title, List<JSONObject> items) {
-                  text(parent, title, 22);
-                  HorizontalScrollView h = new HorizontalScrollView(this);
-                  LinearLayout row = box(false);
-                  for (JSONObject app : items) {
-                      LinearLayout cell = box(true);
-                      cell.addView(tile(app, 80), new LinearLayout.LayoutParams(dp(80), dp(80)));
-                      text(cell, app.optString("name"), 13).setMaxLines(2);
-                      cell.setOnClickListener(v -> open(app));
-                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(80), -2);
-                      lp.rightMargin = dp(16);
-                      row.addView(cell, lp);
-                  }
-                  h.addView(row);
-                  parent.addView(h);
-              }
-
-              private void line(LinearLayout parent, JSONObject app) {
-                  LinearLayout row = box(false);
-                  row.setGravity(Gravity.CENTER_VERTICAL);
-                  row.setPadding(0, dp(8), 0, dp(8));
-                  row.addView(tile(app, 52), new LinearLayout.LayoutParams(dp(52), dp(52)));
-                  LinearLayout words = box(true);
-                  words.setPadding(dp(14), 0, 0, 0);
-                  text(words, app.optString("name") + "\n" + app.optString("category"), 15);
-                  row.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
-                  row.setOnClickListener(v -> open(app));
-                  parent.addView(row);
-              }
-
-              private void explore(LinearLayout list) {
-                  text(list, "InstallYou", 28);
-                  if (!note.isEmpty()) text(list, note, 14);
-                  pill(list, "Обновить каталог", this::refresh);
-                  List<JSONObject> fresh = new ArrayList<>(apps);
-                  java.util.Collections.reverse(fresh);
-                  ribbon(list, "Новые приложения", fresh);
-                  List<JSONObject> updated = new ArrayList<>(apps);
-                  updated.sort((x, y) -> y.optString("updated").compareTo(x.optString("updated")));
-                  ribbon(list, "Недавно обновлено", updated);
-                  text(list, "Категории", 22);
-                  LinkedHashSet<String> categories = new LinkedHashSet<>();
-                  for (JSONObject app : apps) categories.add(app.optString("category", "Другое"));
-                  for (String category : categories) {
-                      LinearLayout inside = box(true);
-                      for (JSONObject app : apps) if (app.optString("category", "Другое").equals(category)) line(inside, app);
-                      inside.setVisibility(View.GONE);
-                      pill(list, category + "  ▾", () -> inside.setVisibility(inside.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
-                      list.addView(inside);
-                  }
-              }
-
-              private void search(LinearLayout list) {
-                  EditText field = new EditText(this);
-                  field.setHint("Поиск приложений");
-                  field.setTextColor(fg());
-                  field.setHintTextColor(accent());
-                  field.setSingleLine(true);
-                  list.addView(field);
-                  LinearLayout found = box(true);
-                  list.addView(found);
-                  for (JSONObject app : apps) line(found, app);
-                  field.addTextChangedListener(new TextWatcher() {
-                      @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-                      @Override public void afterTextChanged(Editable s) {}
-                      @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
-                          String q = s.toString().toLowerCase();
-                          found.removeAllViews();
-                          for (JSONObject app : apps)
-                              if ((app.optString("name") + " " + app.optString("description")).toLowerCase().contains(q)) line(found, app);
-                      }
-                  });
-              }
-
-              private void mine(LinearLayout list) {
-                  text(list, "Мои приложения", 28);
-                  int count = 0;
-                  for (JSONObject app : apps) if (installed(app) != null) {
-                      line(list, app);
-                      count++;
-                  }
-                  if (count == 0) text(list, "Из каталога пока ничего не установлено.", 15);
-                  pill(list, "Открыть APK-файл", () -> {
-                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                      i.addCategory(Intent.CATEGORY_OPENABLE);
-                      i.setType("application/vnd.android.package-archive");
-                      startActivityForResult(i, 1);
-                  });
-              }
-
-              private void theme() {
-                  int mode = getPreferences(MODE_PRIVATE).getInt("theme", 0);
-                  dark = mode == 2 || (mode == 0 && (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
-              }
-
-              private JSONArray own() {
-                  try {
-                      return new JSONArray(getPreferences(MODE_PRIVATE).getString("own", "[]"));
-                  } catch (Exception e) {
-                      return new JSONArray();
-                  }
-              }
-
-              private void reload() {
-                  parse(getPreferences(MODE_PRIVATE).getString("catalog", "[]"));
-                  draw();
-              }
-
-              private void profile(LinearLayout list) {
-                  text(list, "Профиль", 28);
-                  text(list, "Настройки", 20);
-                  String[] modes = {"как в системе", "светлая", "тёмная"};
-                  int mode = getPreferences(MODE_PRIVATE).getInt("theme", 0);
-                  pill(list, "Тема: " + modes[mode], () -> {
-                      getPreferences(MODE
+          base64 -d <<'END' | tar -xJf -
+          /Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Mf/HnldABcLvBx9AZXAKRTgxtpWszfLUETPc2lNX+krmQQtJUEaqLuEh6/NPk8g5VXg
+          fR56K+MeRuk2IV3SID95M+9sjNeCt3raupBMuFS4ooc2G805G4QfiwPTQp82O8uIdHgaGo7LVKpG4xDOJ5QJyGt5lqcZ56ueJL4o
+          eZvaA6YR9jtluJKGUryhTGsDLWQtYHEwGUmalY6SoP7MMPcj815YdeEDrhlijMS/qoNsFcGocsoccKYwaVLzJoyKJZZtBPJta0mt
+          /K1toQPwiCbO7Pv8NCNP0XvjUOuYN6O2DMr0fWcmS6m4jkUWZtgRFQfAufl/RC2shOlWHXk2aDXV8Ljfo3G70o5rk1ey+Ko0eCpo
+          FvFUy1pDzmMfpnGQ89UmL3WMbKzB9aY4n46H8rsrb1UW/N/FtTYg0qCtsmwzdR9dHwgY5Wj8Ee6FVTeyLxqmp7xfsagAJEwuM7jB
+          7JWx+aJF4C0vlYixDj6vsbzFMe823+Xaglj8lWN3ds0hvXiPx3EVMeAleDZx1yazifQfE63BLWxmYNQ5BJkE/L7qahz548D4GrnL
+          Yio2/0dPbOR/qsHnen65RyGBG3X/+sPeaw9xJ/OXAAACrmaqjflvBtA3/7RrkSyog+sYtcpqnrr0UdrHw3enSJsFqH57wwqewcU8
+          j8LmoguceCZzpHYHOKoL3r4UEianzeqVrlQM6PolDZ0QWOYnoVb7d4WK146sgPowrlk44tjY1FLPyeYZnxIwfqskEodI1t1WpTpC
+          qg8vWVKdVeiO+PfGbPVf1HBpDHn2dU7ZIPR2A3hM3zmtPwoovY8kD/E1pFsYrg1tLV4RDuikwioYkWJXjqqjaoB1WIwRCTgXr64/
+          tf9upXGjH8M474hpLvSXUoP7LAeUzxWuDKVHSfqkrbFQMsqh8qr4NtMUo0p6q271ZPnJxUZkeBgfsGoS4/rmZWma/DlIDUe/UOOS
+          ps2StAxnFMjcAw7f/zzwjUcHgtIJ7XxIicYk3GMvWIMnY0TDBlLQSciNO+ldElbjxElsWQ8n7LLkcDxIG6Lv2tOhnQL3VdOUN4N7
+          pL+O0636Cxr2H1z3Jgf+O0CBmDCndb1yZUgilAdDq4083NeSrHl4hoP3nhweaASpLAKFsL96MtXY5sbDnYSBY3xm3pMkQp6MfBG2
+          I844ZE1pIA11fbnPaqPmshiK22I1+MVR8d3dXuFk0qm8nPrqls/o/vkuy6JSsNM6y1HYSxUBmbY5/5glWsWYP53oipKJhZuaYleD
+          D16FNJQBTz1ktNzDw4Cj6vALSA67i7p3O6glDgOzT2zoxds7jKy2Qbvnllza9HIESy0GMUERjGgV4SEuFWI7yOvPPqxZue+9N4Ye
+          Rrk1wGxp15aZABnO+Q+LKbcovOBnLWUxqlIzNZNyYt5UMwqC+HlSbPLV8MWWk7uE3l8UaDW4FS+kFHAPkEpE5vD7lRVg5nANrWYG
+          V+pdDfi+low7zT28Eetqqh4nzK09FznHKCWwYgj9AzRsygqMx7fi0ggh9baxw8ytw5z8Y+qZPtRxhncv6Uf6RYoL+Drg4LY6r+S3
+          Y4im3dIBL/wpqFsH/gQVeX3IU/PDXoIYlwVGPpqgoC7/dZJ6dLFHZ1nqVZ1MN4Av5meiAHyqQvAvJxKpxY/6KhSxCS2RvB/LwEJ2
+          HRzFQWYkbT/iQcXMEvWLdpa9HphizfdYt4mI83B5EQt3m9FBIrchRsTFcAe+9CVUIPNgeOQSV/Ts34IFb/tY3848fLAx7RIw6fCb
+          pW0Rg1ImOaXqPNb+ygoeensvgOM6QekJCPZhzpzAbdfn2W/7MLZ30BtDX2hxM60RW/QdKUscjIYM8e+HZVgS1yAsp/EEypHsKyVp
+          rhT+ivYy/2jnJWbl/gJ2pOpZFIpxWWxNQrhSrYfQrVQlvwsO2sSFyfwncNsbwyoqgKnitzOAACxo+EcIbeac0XsI0rMcYD67D+fj
+          LZE89TM+BZHDvnLZCw2LgHZqo6r3tvRjT8dzr+XsWZw41wSd9fsTSj6MUimIUnxM3UMnlFm/vvCT3Urq7HoTcjmY2QXFPQDh9kqD
+          LUbad424hb3gCrHjzZbGYJ5K5XFemaUUahtknT0W2A0bWOno/wsV4AKx3DqxnjL/deSRkkQAjCfe/DRoKQjUAM/OzyNMnjmE+VaH
+          QY3Ig2weS+ZbRHOu4Y1kg6cz3T8V2UEMUzkzVGPyYApmzOxZBynKnChs1b3JbfrnG0adWSGFC2ItN7pqykz6vTVjSp12Ucl7+OvI
+          v1XTlRNZYwx06w4kPNBq/r6WTqDJ/keDFq9QPAgzAjQoYmNvaR+2WYNr80Cn66Ji58XCUy95lAVm7Dcg6dXC3Rp3W9zINe807gm7
+          kJFWDvVaLowgO6vbbhrY0FL9TQfZ47rP0Iq6R/9GSkR27bgQBb5GnN+oeJh3mnD9vkjWHQrbJpGOiGiN0lODg2E9sjhf0ks+NXwH
+          uelakRc5+2ut67McwHvhyoW/FXCDT5BdeK798Kc1py8krHm7jhwKvbmkjf5nqPxUe8s+nZ9AdeK7mQrbouPLLI79Mbxe5vAzstJR
+          KWEfWk/5IGewspxd0rBnezNk7KNYxkUTuf8/i5wOpITqqDk8zK2L5p8ENQW0UfTvJzNe8FEG1RWs545BdqoDJKsD9sE1V5xBpzvJ
+          T+teurdJdOkBEsVlxpw4Hvo8kq60vSBxn7wA1A0R40VJbSHp0xOgOeEnId0ov5kgfzFQgtcyyms/dxyoPVBRsYyPtZgcbWEBkYfb
+          lDxtzNrkPMEAspTY8F5qr7QwImBJLVd1xRih9kBGjCohqpzAYHQ/MWZCTmdOI2PqSMsn8/rMJiMZFdM/MAoVJL+7z97gcxlAUDmg
+          RuECTQx2TFJQbFA44osUBwL1D2C473qNUuGN9UfJkn69atqKItXbfNcWvCGQCs2Y5jDgGB+4IhQGK+Sc9VKsnekx8cFL135JENAD
+          LndqMzgfbES9eIv/ogPwxWwvuLg4Bkl5cgBenTvtP3lZILibyG9VDaedw4dN7A85ENqnxB98uDHTZl8s3NfmTXl/S0CnN0Pui0sm
+          yvc2B4G71ZFTge1KN16J70RDLPQhbu5G6B3MCjClmIeHKrDS2PcJjik+v9j+2ec+htvzerDsw+4r9V6J18AszLLOh4BdvqxUHX/9
+          4JUniYhdEWI3ayV6uqS7TU3G1ycBPlzXzkZvXcfA9S1mYYUq6lwSq5MevhNqwVjnqIl6qkzouKamT+o2MBRzO3K/iyOKCjdTWZF4
+          P7EAdSAZK5wVaw7yy2lDFocovvr1vIE6TE+FDZPs1S+o+nBJ5Zx29afXS7i+CXEzcfoe88i0lLq444p7uVfpK9eKXmUNCbdARZ5Z
+          4hwTOTWbozQUEEya9HFxSCfMIJZCYb3QPTE+o40rt90Zdci9sRu7KEaOC22lN92QfDyWSz66PHndOMRm+vx/tydD6yu6SKqBbYaa
+          KaNSF0MYnCdjpni5O8oSeM7SteVkABfSvksoEotquKGmQd/4TXzzMDvZ/TWtO4z1JlPOdhlipY29hyLFJipneUAqh4urUNICN+01
+          2dNb6KG/7AAkhlGewgds3P5+lX3qTRKDkBsTwb+aJfxucaRDCH5YCe7z6saRYOKWwJBEix+FNlpCGERu2m3gJsBQQW5WwRnCHDq3
+          nzwOkSzkA9jxnPu+kpKbih8FDEy1Jz4z++JA2Zsg8tfKtKvxunLDJRMbCohqcBOBb0YxiL9GehPSnG8ZXvb0xXDg2e6nb1MMTbNw
+          00jy3szVDH7q/sYE2kzh5jAucrsy2NlL6X0FGQoO1cPKVhJNStK2hTjxe3GALVZIHXRzu5fPQGhI9DRDJ9iiPisznYH4fGgQRqxz
+          ywnx/mf3TTeD97Vnb9+g+E5Iylv5PeVEBrH95XWoZ5XCeaU9xD+E5XFjGm8+KmivZxN96th4pqrJUl83kpiPaYJV5/rS1dFGoBzv
+          oyEcOXSLrlU8/1EQSNM03e58X+cpccVivkoRMrEMqK0ZT+nob4m/KPX6WcLsWB2w2WPwzIRlkUY26VMLNmdz4TAMGOQBQFET/zs7
+          RAh9GgOQdihJNZLgeFNGcyUxCPcI6RuC1W35fP47uhxksQ/pD2mHDO0OEbgoZl8rsRvSnpC+zhnUY4EZhlTpQcyiaWG4/zcLMN9D
+          5FYuvUdG1CFN6FMXNUA5MQcsYp0N6agRAyjPCu8N6IavJiMCmXCIc9pkXx/Vm6IQ5veylycwbtbI+n9Tu/v7eGZPobFvjHGXe5md
+          ix+vsem05KQWw2iYS7S+hK2FJWxlJ0hOTf4hDcsB3c1gqCB2cEorkAEkvE3oxjehfXdgD8fI160Qfy4zyFsRkeyMpC0TbP6Y13Iv
+          Wo3ZyWX9SAnLhm8EaoBkTk5z7SaX+Ei1xNZGQaMjMAzYTG4Nfu4/MATJYbT7xDwVpGyKtpLksC8NruwAC8zNrMRCSAyXhkOZQCmO
+          /81GpoZ3yrCRFWbJ2Y8otvHJPP7LOkqrH4OrLSYOzMBMNVl/ESP8twbSxxphR7Ko1/Z/m/GBVnDJeutSnmlLGN2bsF6l0BTuz0Dq
+          FDyvJBdeJSSdH5jjw2TcirHDjq1lOPU4SHDVDBixYSsiVtrX/lQs9QJm9Kr+VXOW9AXOrq3OjW8mivc1c/T9dYpBWCpnqujy92TL
+          Kdyz3gkGXTQzwxU8G61DehAhviS55c+Vh7r8Inse4HHNTtzFG0Vzc76DQyun7cbg6cBvmNIHjF7FNnus77myUjImR8MmtcRUVxzT
+          6RW9BHICpdGsDckFM2b7OYWbNwACVf5xcgspSg5854HrwKuLL3C/1iUpl1lob/NM4oQVpAtS3/wTq6N6BhBuiTc4RC646iTHGLsr
+          gh7MzcDiwEVncBG/PqB5HnftjQcWiTN4ONw4rUoT53Bsrtc+p/hk4s0ltXSBvlaGBhAso4tcs46O8Pt57exNkRNoBeIthgjmR9Jl
+          4Yg++3aicjn0WYu+Jqc/qP3so78R7WTK7OAEzPkWkOHAQawePr55t2DtpdfRfpXMOcxQlp2yRXmRxHgsrPYtWshviADOFcarI5qB
+          zcPwcr7Z8+sNZWxeHGOCHpky14Z9YezK3NZ+M6KncVW8dhnQIqWBhFZHgit9/ShPKca2bkuGhwa3orSCaumcQuTtzYi7vt5njQ9g
+          WsJXCUjukmT7At/YXVTwBEf8ybGBUqzj+/UM6mTixO0SwRppVHCpvAEDkxaN1RfIAv3/wXp13kKcoJO336++Mc5Mn4te3oLb8UXZ
+          RdQQq3oWzPZVl3uE2Sw4C5w3phVaPSllQw1I6Qsn/lO3SaY6MhCGQXjoRnxftyPHvEdfHupsSFAqwj4QJkuIghF5cOLeWaMM2N8e
+          XUhYOCNpBC8BYAT4kgpbfzjhD4LU0o/bdK5TjcNU4yPzIE536m3LKE3o6irZOGng11UDXzrmAYP4MwedhpJoJtcUAXgP3yl/8gqj
+          IF8ElFAdpy+DmvLmJI4IPAaSUMP/Hppo2pRqIEXOKEbGVPgEpCKsy0k1F+/FEvttzsY63pZjTRL96QBUKqbs1Ego9ey/ud1IN+rn
+          +mWeixfY2hkAKelpaD1VyaGd5Z1GuphB5Rpx/r9Ml5PAxWSg//k5dDrCHpZKoALnD4FxbOJwmpFFr0kh/n+XcXR6kM3v0bexSc3+
+          /0a4tuuRMgb2gxPt351RFrTJqjmHEbZLxdMKCG2sK0xxmOXugWXm/MKV4m6CtVUXWHqAw7JVFfWnxXb75h//H16t1PYU+oXF//D5
+          PYCKwgmsmMEbDwOapmVpRnXHi6HXWDx20NEsni9+QbUfH9eqhNH6dFwuHhLsTyaAnBXeb+lUCdsWJnZEfTIP4Fah6BZe1KueIZ1I
+          TwLJBPFXMOuL3HkvSgslcEK+kwjkHQ9erWiOULByW5P/jL4N8o+eLOUrI5ATq4LSfDyKwbr7klZk8UXOPUI+I9WoBBxlTzDT6pAG
+          ikULvKRzJbiO47ONk49riU4Ge7so07YSASma/G4YjmtO+ZGn+6/POqUyRz7EceITE2guz6/50c5FK4jX6zCV0y2hkKrDgco21zJJ
+          BGRlMCvrrIx6lXQX4o6Bl4/S0ZY+GJ+T8r0IgrTg8bEIiWYnWZH8Cj4t7qd1HmwT3K8QVrggGDkZfswS0mqWpnVljV1ZXgcICGRF
+          AvlElCMZqcX5jvNbhnb3T+F8w1NbMXsOlreazHxPDcX+ShWyQaGz049Umtf/JseQJ8P9LlW4Jb2zmorROdjlM3D5wWMHv7viK8KR
+          WEnCeh8cSMXkpiWO0T8VPmIX+n3/hrU1ODBY5AIWPmEbGvqo1JoR7jWGRHRckRnGB2hNazVLBubxdoKgRAKMisK0zlPC62nWD5hN
+          n6ZQCjn2czmq06Sy3ZH0KO5lvIlcc3xHlCvXzVF6H/hLPFSLwi/P68Bt6hFeGzQICczERt4yyCSKSOt8p49/ct3APJF9liEEJxhc
+          6Ci5a83C5h6FvUpHWh4TMWMyfwwcdVH3Y9s5TFKGjH5XbQ02084XRsg2OojQxraoBv+7LkN8lRiEFP8u3Gd//epihX9WJeN7TFBv
+          B1HjS+su/e6e2qDhQbe2aKfmt4ny+Z51b5GoIC8jyCH6HoqglgKwixI1wtfisARRlbSILDcizCDAzrOnxZoN0lyhEWVWgN9nBwcP
+          vQ4xOCSnJaIOvszEKfLeQn292eLFEDAYMuEuyjpPwlcmOcNs5c/DFzrniGBHQI3u+HUQe/UKZpjsM+9SgPSswQl+D3et+7lfJImf
+          m+XNMS0YWgUD68t+cSXXnP3e7Qs04bT4XqGJQ8IuKwaOVka53PUqrW/g3Ty52DT1EyWARSeWmqIeBX+XG/r5iw4+DqvNQFfPFn0E
+          YBHXfo8ICdAJjx9M9AyQz7rAkynuFrtMiB7UAf8ls5ztsHhG21IhWdJWCZ641Y7hmV0YS13u0kq3QqgXgFMYzpksLIFTUKK6ZKB6
+          3bHLpPM9CBZthYHwKhR3afyB+VAT7wWXiFUpqZygK00C+i78brzLuuqBE1tREqZbiwew6Pu0kupqLJ81nKRFlnfUthAO8zSkyh3s
+          QoK8Dyfbyddt1ekaycbcrua4K1BZNLLjh6VhECe0X9X/PuuhksHS/vwqFjGOS7MS/d7kBoI8BeMJ5QiIOtWM0x5pVG7iguZcyHhF
+          BQ5syv+depnsT4xeIvWYJw3F2NiXc2nCFJsgwDPsOsKiGWQkCm/70Omv8+l+E7tYwkM4/LcLanASIoswqgA9avUAVMCT/oI9CyJ3
+          ZIV9emM1xyMVsOFHv5SnVdQ0tx1ktIVtspxkJOLz/gLbTJ5A8+00hHvuNS1q3xetYIiEfPfoqAoPd26w+fza6kDFmVWmIrdVJePa
+          hBYllU3Vnekq9V61YiGaphjfkoH4yLJ/snxMICZH/NvPs+8SfugGbHyz1P9o9c5WFPNHSAUhxzU55hNAn6Tam8ze3EPmd6jhmRf2
+          DBCP4k/BpZTU6SnCHanZf2l0rcewvkPCPkMvqV4ZMwQqHQVMmzDeMUCaDnMpZeHcOAbqzAWwN5Gq8TicWfgFRWVBn2ms8ztlRx/9
+          7CbgVUrqnJcPBbfNTCjekOgaoVWsQC28xGN7fhnVAMsyStNLNe6QYljqQGJJJn1R7OVp99UVgQxGo5f8S5zBfvihdabPWxMtBOZ/
+          7NOKjDHA6YU4PMPG8Mv8ufAPS9scuXZLBnSWwS/0YReNzcAnAp5dOvjzAVOuZKOPcBlQ0U02R6qbe68l0agA4XMsvSFdea+6G03c
+          gCcxVAipRdBBvSqkDzqCqVRr5pRlDDqzoub1VLvtPlwXJLHNSsCDY/veNUFKxmroU1qJK/QGX4brBAbK4gZjdEv8ERRvVxnzTr+M
+          OcnpJp2XKnEwhCYgg81tQc2NeHJSzfNrUbb914c4yJho8LPEvtLPhhPhUnldHrR+HgQcepTjbKZVY3B/BuK0Pit0TISJ1urVCs6q
+          BjPpObre9LZlOC7XlXFpWZ2p+rjAiSg0yo3/WVX5Dwn7aF7V9EUbbGTOiE2arUwyiatr5WHvWZdq69KvfxFgo55QjjpZ5xrspAKc
+          I30Z3hK8Z8yeCd37P3yHWFwzKMjq5lc1yUHkQh1ZdBgqh3WesaOuA5IrXqF79EGHAU6uUMllp79eNe+8tKYdbCAXxs0VXfnQ+W84
+          xkFlIxMMt4f5Ls42FSjzElt+Jxo61VMKFaDJ9NNbykCFf7EhriS1NxXOqpYoii0T/54iG08PtY/cWOnTh2PnTUp3zsjm8jbi2G8I
+          9I95ncFfaN2GkKVe/RR/lCodhb1a35ONTFUTvPG3oQszmByDuuiJHsBDMSe14ngPylZwUQKLUA28gE9OUYWMPaYNdzBhqwtb01IT
+          4ThZ7+miBCM4mL7vsrcXD7Vq07LKPx97YjJxfY2wyBOwzihKUzZ/7GSvM3q1Ss0wQ9JbMxERV+UWYmsyeHtJ9jeDQ+EnU8A5jNLN
+          I8bnXPEU/KpqefGlTqxLRwOdaHFqseRUWhlBS8YtdRGk5MvMF2IT3m3LKmHRrJ9IiSwfrQWFYpjdw7DLOy1kUoLsEHX5xXpUAIxv
+          dtwAZFKEwAtUPlz5Gcen1XhgycC/Cy4SVkNpNHE/NGJk3EVQgxgNQIWoPuOkPa9wrXSABfEfl6I/ZjGXywnwMAfIWxsA6z0IMAz6
+          wiPAi2AgP9pHLeI3HA9BeTXuxqoEhNgZlRG/0u9BBW2QC57/gZrA/My/mMILypP2O3CGhVpovHNCFA3cUpzMYa47VIdkJOJYb4EY
+          Ktb4CCthJDdp1RRSvLvKzPalSbljM56DbLDCH4kwOk+REakLwcWu4h2+cUuD5b4ZRultzDxVBCz6FxT4B/M7F/v3fE1dxl8w0IfK
+          sUvWRK+FtYmMFQlbKFXUDx3DnCBS1v5TVXhc3okmYu2gYGbwRhPL2iuBEQHk76IwA7VGYP0h94llrw6h7HCXw5eezW9XFGP60C6f
+          T+m5RBPiUtQqAV4LM1arIaMZF9yP7bICVk12uG5auJhsQTzBzfy12MlGut19AG/kxx4T4bOf5csd2+YjM05JnwPmF4nP4mwK1gP4
+          rqoszDDulnm1vI2ND1Dk32HurYDPdzLI5XH301nPqM2oYbhm/wKyGkctdgqTi1Y/FmUBQi56y5c1nFbibMJ+tb/w7U/oDhhPEoQ/
+          fj6AetUuHoRJE1UbTbEiqChXfMsSydLuqZRmH45rWiRciCA8IPV106n49pbTqvLXUD4k4jNv3qfSdQf7IbDlMUS9D0qlBQtH9juh
+          WOUD3QOiO1XbXlfrm2QnhYUFVlDfjVPJe+4owr3RiojzE1XM+DNmnIQht6pK2+sF/9uNa9GcnxCJP/bnAa34U9mFdRTW79HaF/M3
+          OVdppsbtDReYhbouOhSk5154Fk5l7pmN6meg6FNGkoo2WHSJb6rcELt+nUuzHpNp914HNlKe+i6+CWj9BzaLWkOtlHxXV/SYuF1S
+          Nny/PM+0VGHFrL5kkBnMJp1NXX0ouu61pimS4N2tBWCtTGIdiEsBPwJCshmzkn78QAgep33EzgOymrorHz6KEbKaA1bFZXPMXkxd
+          GKX7/Fdhqjff8LksZvXf6dZ0wIgfi/ZK2STinHMU3UYVs7WhIZIlZnoNiAYf0JRPzDmrNacTiURV6dsZVCJipQ0BF3VuNjCsaDLE
+          V41yc1cugGD0fFDzeIzIy6Qj1flPFOpnM4sTT9gRQ44BsHVuYtDvQ+xLMUAmdvEaTvf9XgwkbJQXAsZBDKOz9vPzTQysozpRGCWK
+          UX2oy3DNVUBanpbbNmr8W0sNx/gd9ixTFoJUCxI2YMPVD/Cost/AFEQUNsceU8cFLnEsE57A+VRfPAjC3K+fi4vXIsYSTdKqqhCV
+          uCAAfB+az3qy9PulQjlWVzZ9nYD++DeQ+v1Fhuf7Co0iSXBPsDSsgP8Z10/oyu1yJCSh2BnwPHXDH45vLLxzGN8q3KvObjmqgJCv
+          weopql5q+LhZvuGHjCAsPbbQNUWajvyoJJ7m4Gj/HFqizHAG3Xyj3+vFqpYFtCf2xNSBigQcneX14mQ0klnm2QpDtw4WxRwQkhJ4
+          Clm83DrN7FwzSDg3gDxi0CzSfdK0BbJj1a8ogeQWaUXUFKt8QhrB572wZH4fPEZJkLCZiLAF9Y8hYXJbpkj8jImGP0m28p7CdjjT
+          9aZP+zae/GxShcs6eQm3vFtxs9hzLid8Jt7R6DTgNZhE1q8pkwL1m3gxQdpF8TsIoJdkrm34CGB6ZUsRoQr1Ivqoq3rwZ9dARBZN
+          tT1PzNPlI+rOI6zbSpNWJokWm+O4ncHFfleUfPGQ6c7iiJM0EZpkQC4dDvKyedSVdLE9MVHfoDXvSSelTGNvHs8c4xE+NatJ6fEQ
+          K5VuMdZyjTHyl+D36IoHh4zLqQRF5a5nX6CknBrNbbgAAAAAT9qh84oIoXsAAZU9gJADABJyKOyxxGf7AgAAAAAEWVo=
+          END
+      - name: Build APK
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InstallYou-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+# КОНЕЦ ФАЙЛА
